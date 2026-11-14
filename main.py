@@ -3640,46 +3640,49 @@ def subir_resultados_clean_drive(carpeta_capitulo, carpeta_resultados):
     # --------------------------------------------------
     # 2. VALIDAR RESULTADOS LOCALES
     # --------------------------------------------------
-
+    
     if not carpeta_resultados.is_dir():
         raise FileNotFoundError(
             f"No existe la carpeta de resultados: {carpeta_resultados}"
         )
-
+    
     archivos = sorted(
         [
             archivo
             for archivo in carpeta_resultados.iterdir()
             if archivo.is_file()
-            and re.fullmatch(r"\d+_PR\.jpg", archivo.name, re.IGNORECASE)
+            and re.fullmatch(r"(?:\d+_)?\d+_PR\.jpg", archivo.name, re.IGNORECASE)
         ],
-        key=lambda archivo: int(archivo.stem.split("_")[-2])
+        key=lambda archivo: (
+            int(archivo.stem.split("_")[-2])
+            if archivo.stem.split("_")[-2].isdigit()
+            else 0
+        )
     )
-
+    
     if not archivos:
         raise ValueError(
             "No se encontraron imágenes con formato *_PR.jpg."
         )
-
+    
     nombres = [archivo.name for archivo in archivos]
-
+    
     if len(nombres) != len(set(nombres)):
         raise ValueError("Hay nombres de archivos duplicados.")
-
+    
     for archivo in archivos:
         if archivo.stat().st_size <= 0:
             raise ValueError(
                 f"El archivo está vacío: {archivo.name}"
             )
-
+    
     print(f"\n[i] Resultados encontrados: {len(archivos)}")
-
+    
     for archivo in archivos:
         print(
             f"    - {archivo.name} "
             f"({archivo.stat().st_size:,} bytes)"
         )
-
     # --------------------------------------------------
     # 3. AUTENTICAR GOOGLE DRIVE
     # --------------------------------------------------
