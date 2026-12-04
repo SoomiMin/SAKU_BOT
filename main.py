@@ -104,6 +104,7 @@ CANALES_COMANDOS = {
     "check": [1470647289860063263],
     "update": [1440464661031157940],
     "asset": [1484531526581620868],
+    "tyclean": [1577485946608156682],
 }
 
 ROLES_COMANDOS = {
@@ -112,13 +113,14 @@ ROLES_COMANDOS = {
     "gen": [1470647289860063263, 1357527939226533920],
     "status": [1470647289860063263, 1357527939226533920],
     "ficha": [1470647289860063263, 1357527939226533920],
-    "acmin":[1357527939226533920],
+    "acmin": [1357527939226533920],
 }
 
 CANALES_REGISTRO = {
     "regis-trad": [1314989167851343963], 
     "regis-clean": [1420511464090898535],
     "regis-type": [1420511546874003614],
+    "regis-tyclean": [1577488108897837217],
 }
 
 ROLES_INDIVIDUALES = {
@@ -134,6 +136,8 @@ ROLES_INDIVIDUALES = {
     "tr_indo_": [1314991988306612235],
     "cl_": [1314992238979321867],
     "cl_manga_": [1485736296205914112],
+    "tc-manhwa": [1573748477937197066],
+    "tc-manga" : [1569049020742115409],
 }
 
 # — Configuración de la hoja
@@ -271,7 +275,7 @@ assignments: Dict[int, Dict[str, Any]] = {}
 assign_lock = asyncio.Lock()
 reaction_lock = asyncio.Lock()
 REACTION_COOLDOWN = 2  # segundos
-ASSIGN_COOLDOWN = 30  #lo bajé a 30s para que no se vea tan ofensivo
+ASSIGN_COOLDOWN = 30  #seugndos
 last_assign_time = 0
 DRIVE_COOLDOWN = 45  # segundos
 last_drive_time = 0
@@ -284,13 +288,14 @@ async def on_reaction_add(reaction, user):
         return
     locked = False
     try:
-        locked = reaction_lock.locked()
         await reaction_lock.acquire()
+        locked = True
         try:
             emoji_map = {
                 "🟡": ("TRAD", 4, 14),   # E, O
                 "🔵": ("CLEAN", 5, 15), # F, P
                 "🟣": ("TYPE", 6, 16),  # G, Q
+                "🟠": ("TYCLEAN", [5, 6], [15, 16]), #F/P, G/Q
             }
             emoji = str(reaction.emoji)
             if emoji not in emoji_map:
@@ -301,12 +306,10 @@ async def on_reaction_add(reaction, user):
             # --- Buscar en memoria ---
             mem = assignments.get(msg_id)
             now_ts = datetime.utcnow().timestamp()
-
             # Si existe en memoria, validar expiración
             if mem and now_ts - mem["timestamp"] > 300:
                 assignments.pop(msg_id, None)
                 mem = None
-
             # 🔥 SI NO EXISTE (o expiró), buscar SIEMPRE en Sheets
             if not mem:
                 print("[FALLBACK] Buscando en Sheets...")
@@ -314,66 +317,63 @@ async def on_reaction_add(reaction, user):
                 if not mem:
                     print("[FALLBACK] No encontrado en Sheets")
                     return
-
                 mem["timestamp"] = now_ts
                 assignments[msg_id] = mem
-
             # Validar proceso
             if mem["proceso"] != proceso:
                 return
-
             fila = mem["fila"]
             hoja = mem["hoja"]
-            status_index, id_index = col_status, col_id
-            status_index, id_index = col_status, col_id
-            # actualizar estado
-            sheet.values().update(
-                spreadsheetId=SPREADSHEET_ID,
-                range=f"{hoja}!{chr(65+status_index)}{fila}",
-                valueInputOption="RAW",
-                body={"values": [["COMPLETADO"]]}
-            ).execute()
-
-            # borrar ID del mensaje
-            sheet.values().update(
-                spreadsheetId=SPREADSHEET_ID,
-                range=f"{hoja}!{chr(65+id_index)}{fila}",
-                valueInputOption="RAW",
-                body={"values": [[""]]}
-            ).execute()
-            # Editar mensaje original
-
-            # 💖 Editado por Rami: mensaje compacto al completar
+            # ACTUALIZACIÓN DE ESTADOS E IDs
+            if proceso == "TYCLEAN":
+                # Actualización conjunta: CLEAN + TYPE
+                sheet.values().batchUpdate(
+                    spreadsheetId=SPREADSHEET_ID,
+                    body={
+                        "valueInputOption": "RAW",
+                        "data": [
+                            {
+                                "range": f"{hoja}!F{fila}:G{fila}",
+                                "values": [["COMPLETADO", "COMPLETADO"]]
+                            },
+                            {
+                                "range": f"{hoja}!P{fila}:Q{fila}",
+                                "values": [["", ""]]
+                            }
+                        ]
+                    }
+                ).execute()
+            else:
+                # Procesos individuales existentes
+                sheet.values().update(
+                    spreadsheetId=SPREADSHEET_ID,
+                    range=f"{hoja}!{chr(65+col_status)}{fila}",
+                    valueInputOption="RAW",
+                    body={"values": [["COMPLETADO"]]}
+                ).execute()
+                sheet.values().update(
+                    spreadsheetId=SPREADSHEET_ID,
+                    range=f"{hoja}!{chr(65+col_id)}{fila}",
+                    valueInputOption="RAW",
+                    body={"values": [[""]]}
+                ).execute()
             try:
                 lineas = reaction.message.content.splitlines()
-
                 # Conservar encabezado y proyecto
                 encabezado = lineas[0] if lineas else ""
                 proyecto = lineas[1] if len(lineas) > 1 else ""
-
                 if proceso == "TYPE":
-                    column_map = {
-                        "TRAD": ("E", "O", "C"),
-                        "CLEAN": ("F", "P", "C"),
-                        "TYPE": ("G", "Q", "C"),
-                    }
-
-                    status_col, id_col, cap_col = column_map[proceso]
-
-                    data = sheet.values().get(
-                        spreadsheetId=SPREADSHEET_ID,
-                        range=f"{hoja}!{id_col}:{cap_col}"
-                    ).execute()
-
-                    rows = data.get("values", [])
-                    fila_idx = fila - 1
-                    row = rows[fila_idx] + [""] * 24
-                    capitulo = row[2]
-
                     nuevo_contenido = (
                         f"{encabezado}\n"
                         f"{proyecto}\n"
                         f"Capítulo completado, pasa a QC.\n"
+                    )
+                elif proceso == "TYCLEAN":
+                    nuevo_contenido = (
+                        f"{encabezado}\n"
+                        f"{proyecto}\n"
+                        f"🧹 Limpieza y edición completadas. "
+                        f"El capítulo pasa a QC 💖"
                     )
                 else:
                     nuevo_contenido = (
@@ -381,16 +381,13 @@ async def on_reaction_add(reaction, user):
                         f"{proyecto}\n"
                         f"Rol completado, actualizado en tabla."
                     )
-
                 await reaction.message.edit(content=nuevo_contenido)
-
             except Exception:
                 traceback.print_exc()
                 await reaction.message.channel.send(
                     f"✨ <@{user.id}> completó {proceso}.\n"
                     f"El capítulo ha sido añadido al proceso de QC 💖"
                 )
-
             # --- Eliminar de memoria ---
             assignments.pop(msg_id, None)
             print(f"[MEMORY] Eliminado msg {msg_id}")
@@ -398,43 +395,42 @@ async def on_reaction_add(reaction, user):
             print("[REACTION ERROR]")
             traceback.print_exc()
     finally:
+        if locked:
             await asyncio.sleep(REACTION_COOLDOWN)
             reaction_lock.release()
-
-def buscar_en_sheets_por_message_id(msg_id: int, proceso: str): 
+def buscar_en_sheets_por_message_id(msg_id: int, proceso: str):
     try:
         emoji_map = {
-            "TRAD": (4, 14),
-            "CLEAN": (5, 15),
-            "TYPE": (6, 16),
+            "TRAD": [14],
+            "CLEAN": [15],
+            "TYPE": [16],
+            "TYCLEAN": [15, 16],
         }
         if proceso not in emoji_map:
             return None
-        _, id_index = emoji_map[proceso]
-
+        indices = emoji_map[proceso]
         data = sheet.values().get(
             spreadsheetId=SPREADSHEET_ID,
             range=f"{SHEET_NAME3}!A:X"
         ).execute()
         rows = data.get("values", [])
-        for idx, row in enumerate(rows, start=1):
-            row += [""] * 30
-            if str(row[id_index]).strip() == str(msg_id):
-                return {
-                    "fila": idx,
-                    "proceso": proceso,
-                    "hoja": SHEET_NAME3
-                }
+        for idx, original_row in enumerate(rows, start=1):
+            row = original_row + [""] * 30
+            for id_index in indices:
+                if str(row[id_index]).strip() == str(msg_id):
+                    return {
+                        "fila": idx,
+                        "proceso": proceso,
+                        "hoja": SHEET_NAME3
+                    }
     except Exception as e:
         print(f"[FALLBACK ERROR] {e}")
         traceback.print_exc()
-        return None
-    
+    return None
 async def check_assign_cooldown(ctx) -> bool:
     global last_assign_time
     now = time.time()
     remaining = ASSIGN_COOLDOWN - (now - last_assign_time)
-
     if remaining > 0:
         await ctx.send(
             f"⏳ El asignador está procesando otra solicitud.\n"
@@ -442,12 +438,10 @@ async def check_assign_cooldown(ctx) -> bool:
         )
         return False
     return True
-
 async def check_drive_cooldown(ctx) -> bool:
     global last_drive_time
     now = time.time()
     remaining = DRIVE_COOLDOWN - (now - last_drive_time)
-
     if remaining > 0:
         await ctx.send(
             f"⏳ SAKU_BOT está revisando otro proyecto por el momento.\n"
@@ -455,7 +449,6 @@ async def check_drive_cooldown(ctx) -> bool:
         )
         return False
     return True
-
 PROCESS_CONFIG = {
     "TRAD": {
         "status_col": 4,      # E
@@ -483,6 +476,15 @@ PROCESS_CONFIG = {
         "channel_col": 23,    # X
         "emoji": "🟣",
         "interval_hours": 2
+    },
+    "TYCLEAN": {
+        "status_col": 5,      # F
+        "time_col": 19,       # T
+        "user_col": 12,       # M
+        "msg_col": 15,        # P
+        "channel_col": 22,    # W
+        "emoji": "🟠",
+        "interval_hours": 2
     }
 }
 
@@ -506,7 +508,8 @@ async def contar_caps_usuario(user_id: int, proceso: str) -> int:
     col_map = {
         "TRAD": 11,   # L
         "CLEAN": 12,  # M
-        "TYPE": 13    # N
+        "TYPE": 13,    # N
+        "TYCLEAN": 12  #M porque es lo mismo entre M/N
     }
 
     col_index = col_map.get(proceso)
@@ -555,10 +558,14 @@ async def revisar_asignaciones_atrasadas():
         for proceso, cfg in PROCESS_CONFIG.items():
             status = row[cfg["status_col"]]
             timestamp = row[cfg["time_col"]]
-
+            # Evitar recordatorios duplicados para TYCLEAN
+            if proceso in ("CLEAN", "TYPE"):
+                msg_clean = str(row[15]).strip()
+                msg_type = str(row[16]).strip()
+                if msg_clean and msg_clean == msg_type:
+                    continue
             if status != "ASIGNADO" or not timestamp:
                 continue
-
             try:
                 asignado_time = datetime.fromisoformat(timestamp)
             except:
@@ -626,21 +633,23 @@ async def tiene_asignacion_larga_activa(user_id):
         spreadsheetId=SPREADSHEET_ID,
         range=f"{SHEET_NAME3}!E:G"
     ).execute()
-
     rows = data.get("values", [])
-
     user_id = str(user_id)
-
     for i in range(1, len(rows)):
         row = rows[i] + [""] * 3
-
-        trad = str(row[0])
-        clean = str(row[1])
-        type_ = str(row[2])
-
-        # Buscar coincidencia exacta
+        trad = str(row[0]).strip()
+        clean = str(row[1]).strip()
+        type_ = str(row[2]).strip()
+        # TRAD individual
         if f"ASIGNADO LARGO | {user_id}" in trad:
             return "TRADUCCIÓN"
+        # TYCLEAN: mismo estado largo en F y G
+        if (
+            clean == type_
+            and f"ASIGNADO LARGO | {user_id}" in clean
+        ):
+            return "TYCLEAN"
+        # Procesos antiguos individuales
         if f"ASIGNADO LARGO | {user_id}" in clean:
             return "LIMPIEZA"
         if f"ASIGNADO LARGO | {user_id}" in type_:
@@ -5387,6 +5396,8 @@ async def on_message(message):
         nombre_hilo = "EDICIÓN"
     elif tipo_registro == "regis-trad":
         nombre_hilo = "TRADUCCIÓN"
+    elif tipo_registro == "regis-tyclean":
+        nombre_hilo = "CL/ED"
 
     # obtener hilo
     hilo = await obtener_o_crear_hilo(canal_proyecto, nombre_hilo)
@@ -7524,6 +7535,300 @@ async def type(ctx):
             "timestamp": datetime.utcnow().timestamp()
         }
         
+# Comando !tyclean
+@bot.command()
+@canal_permitido("tyclean")
+async def tyclean(ctx):
+    global last_assign_time
+    # 1. VALIDACIONES INICIALES
+    if not await check_assign_cooldown(ctx):
+        return
+    if await verificar_bloqueo_largo(ctx):
+        return
+    async with assign_lock:
+        last_assign_time = time.time()
+        print(f"[ASSIGN] TYCLEAN solicitado por {ctx.author.id}")
+        # 2. CONTROL NEWBIE
+        es_newbie = any(
+            role.id == ROL_NEWBIE
+            for role in ctx.author.roles
+        )
+        progreso_actual = 0
+        if es_newbie:
+            progreso_actual = await contar_caps_usuario(
+                ctx.author.id,
+                "TYCLEAN"
+            )
+            if progreso_actual >= 5:
+                return await ctx.send(
+                    f"🚫 <@{ctx.author.id}> ¡Más despacio, velocista!\n"
+                    f"Has completado las asignaciones adaptativas.\n"
+                    f"👉 Llama a un **QC** o **MANTEQUILLA** "
+                    f"para que revise tu progreso antes de continuar 💖"
+                )
+        # 3. SELECCIÓN DEL TIPO DE PROYECTO
+        await ctx.send(
+            "🌐 **¿Qué tipo de proyecto vas a trabajar?**\n"
+            "  ⤷ １ ► Manhwa | Manhua\n"
+            "  ⤷ ２ ► Manga\n\n"
+            "*Escribe solo el número.*"
+        )
+        def check(m):
+            return (
+                m.author == ctx.author
+                and m.channel == ctx.channel
+            )
+        try:
+            respuesta = await bot.wait_for(
+                "message",
+                check=check,
+                timeout=120
+            )
+            tipo = int(respuesta.content.strip())
+            if tipo not in [1, 2]:
+                raise ValueError
+        except (asyncio.TimeoutError, ValueError):
+            return await ctx.send(
+                "❌ Número inválido o tiempo agotado, amor."
+            )
+        # 4. VALIDAR EL ROL CORRESPONDIENTE
+        if tipo == 1:
+            if not tiene_rol(ctx, ["tc-manhwa"]):
+                return await ctx.send(
+                    "🚫 No tienes el rol **TC-MANHWA**, cariño."
+                )
+        elif tipo == 2:
+            if not tiene_rol(ctx, ["tc-manga"]):
+                return await ctx.send(
+                    "🚫 No tienes el rol **TC-MANGA**, meloncito."
+                )
+        # 4.5 DETECTAR QC Y NEWBIE
+        es_newbie = any(role.id == ROL_NEWBIE for role in ctx.author.roles)
+        tiene_doble_rol = any(
+            role.id == 1463686138689622250
+            for role in ctx.author.roles
+        )
+        # 5. CONSULTAR GOOGLE SHEETS
+        try:
+            data = sheet.values().get(
+                spreadsheetId=SPREADSHEET_ID,
+                range=f"{SHEET_NAME3}!A:Y"
+            ).execute()
+            rows = data.get("values", [])
+        except Exception as e:
+            print(f"[TYCLEAN] Error consultando Sheets: {e}")
+            return await ctx.send(
+                "❌ No fue posible consultar las asignaciones."
+            )
+        if len(rows) <= 1:
+            return await ctx.send(
+                "(｡•́︿•̀｡) No hay capítulos disponibles "
+                "según tu especificación, mi cielito."
+            )
+        # 6. BUSCAR CAPÍTULOS DISPONIBLES
+        fila_prioritaria = None
+        fila_normal = None
+        for i in range(1, len(rows)):
+            row = rows[i] + [""] * max(0, 25 - len(rows[i]))
+            proyecto_nombre = str(row[1]).strip()
+            capitulo = str(row[2]).strip()
+            raw = str(row[3]).strip()          # D
+            trad_status = str(row[4]).strip()  # E
+            clean_status = str(row[5]).strip() # F
+            type_status = str(row[6]).strip()  # G
+            prioridad = str(row[17]).strip()   # R
+            # CONDICIONES OBLIGATORIAS
+            if raw != "1":
+                continue
+            if not trad_status.startswith("COMPLETADO"):
+                continue
+            if clean_status != "" or type_status != "":
+                continue
+            # FILTROS POR TIPO DE PROYECTO
+            proyecto_es_manga = "manga" in proyecto_nombre.lower()
+            if tipo == 1 and proyecto_es_manga:
+                continue
+            if tipo == 2 and not proyecto_es_manga:
+                continue
+            # SELECCIÓN POR PRIORIDAD
+            if prioridad == "1" and fila_prioritaria is None:
+                fila_prioritaria = i
+            elif prioridad != "1" and fila_normal is None:
+                fila_normal = i
+        # 7. ELEGIR FILA
+        fila_index = (
+            fila_prioritaria
+            if fila_prioritaria is not None
+            else fila_normal
+        )
+        if fila_index is None:
+            return await ctx.send(
+                "(｡•́︿•̀｡) No hay capítulos disponibles "
+                "según tu especificación, mi cielito."
+            )
+        # Fila real de Google Sheets (comienza en 1).
+        fila = fila_index + 1
+        proyecto = rows[fila_index][1]
+        capitulo = rows[fila_index][2]
+        # 8. MENCIÓN DEL CANAL SI APLICA
+        if proyecto.startswith("#"):
+            nombre_canal = proyecto[1:]
+            canal_discord = discord.utils.get(
+                ctx.guild.channels,
+                name=nombre_canal
+            )
+            if canal_discord:
+                proyecto = canal_discord.mention
+        # 9. MENSAJE NEWBIE
+        extra_msg = ""
+        if es_newbie and not tiene_doble_rol:
+            progreso = min(progreso_actual + 1, 5)
+            mensaje_extra = obtener_mensaje_newbie(progreso)
+            extra_msg = (
+                f"\n✨ Esta es tu asignación adaptativa "
+                f"(**{progreso}/5**).\n"
+                f"{mensaje_extra}\n"
+            )
+
+        # 10. MENSAJE DE ASIGNACIÓN
+        if tiene_doble_rol:
+            mensaje = (
+                f"🧹+ 🎨|👁️ <@{ctx.author.id}>, **TYCLEAN | QC** — **Capítulo {capitulo}**.\n"
+                f"📁 **Proyecto** — {proyecto}\n"
+                f"{extra_msg}\n"
+                f"**➳ Antes de empezar ⤵︎**```1. Si no tienes acceso al canal, solicítalo a QC | ADMIN.\n"
+                f"2. !sitio — Confirma que el capítulo NO esté publicado. Si ya está en línea, notifícalo.\n"
+                f"3. !drive — Verifica que exista la RAW y su traducción correspondiente.\n"
+                f"   ⤷ Si ya existe TYPE del capítulo, sólo desarrolla el QC/WEBP.```**➳ Durante tu proceso ⤵︎**\n"
+                f"```4. Revisa las tiras tengan secuencia ({capitulo}_01, {capitulo}_02, etc).\n"
+                f"   ⤷ Reporta de inmediato cualquier error de RAW.\n"
+                f"5. !assist — Llama al asistente de limpieza semi-automática, siga las instrucciones.\n"
+                f"6. Una vez terminado, descargue la carpeta de imágenes _PR y crea las tiras editables por capas.\n"
+                f"7. Usa el programa BREAKMARKS para la colocación de marcas. Si necesitas ayuda, notifícalo.\n"
+                f"8. Una vez terminada la revisión/corrección de limpieza y colocación de marcas, procede con el TYPE.\n"
+                f"9. Desarolla el capítulo asignado con el paquete de comandos más actual, no olvides colocar la estampa de revisado por QC.\n```**➳ Al terminar ⤵︎**\n"
+                f"```10. Usa NANIPOSTING para subir el capítulo.\n"
+                f"11. Convierte a WEBP con el programa QC_WEBP+BANNER_V3_9K.exe y sube la carpeta a 'Ready'.\n"
+                f"12. Crea el cover de 750×750 píxeles y publícalo en:\n"
+                f"   ⤷ Hilo correspondiente en #cover.\n"
+                f"   ⤷ Carpeta 'Ready' de drive.\n"
+                f"13. Reacciona para marcar la asignación como completada.```"
+        )
+        else:
+            # Enviar la asignación
+            mensaje = (
+                f"🧹+ 🎨 <@{ctx.author.id}>, **TYCLEAN** — **Capítulo {capitulo}**.\n"
+                f"📁 **Proyecto** — {proyecto}\n"
+                f"{extra_msg}\n"
+                f"**➳ Antes de empezar ⤵︎**```1. Si no tienes acceso al canal, solicítalo a QC | ADMIN.\n"
+                f"2. !sitio — Confirma que el capítulo NO esté publicado. Si ya está en línea, notifícalo.\n"
+                f"3. !drive — Verifica que exista la RAW y su traducción correspondiente.\n"
+                f"   ⤷ Reporta de inmediato cualquier error de RAW.```**➳ Durante tu proceso ⤵︎**\n"
+                f"```4. Revisa las tiras tengan secuencia ({capitulo}_01, {capitulo}_02, etc).\n"
+                f"   ⤷ Reporta de inmediato cualquier error de RAW.\n"
+                f"5. !assist — Llama al asistente de limpieza semi-automática, siga las instrucciones.\n"
+                f"6. Una vez terminado, descargue la carpeta de imágenes _PR y crea las tiras editables por capas.\n"
+                f"7. Usa el programa BREAKMARKS para la colocación de marcas. Si necesitas ayuda, notifícalo.\n"
+                f"8. Una vez terminada la revisión/corrección de limpieza y colocación de marcas, procede con el TYPE.\n"
+                f"9. Desarolla el capítulo asignado con el paquete de comandos más actual.\n```**➳ Al terminar ⤵︎**\n"
+                f"```10. Usa NANIPOSTING para subir el capítulo. Si necesitas ayuda, notifícalo.\n"
+                f"11. Crea el cover de 750×750 píxeles y publícalo en:\n"
+                f"   ⤷ Hilo correspondiente en #cover.\n"
+                f"   ⤷ Carpeta 'Ready' de drive.\n"
+                f"12. Reacciona para marcar la asignación como completada.```"
+            )
+
+        # 11. ENVIAR Y REGISTRAR ASIGNACIÓN
+        try:
+            msg = await ctx.send(mensaje)
+        except Exception as e:
+            print(f"[TYCLEAN] Error enviando mensaje: {e}")
+            return
+
+        # Timestamp (ISO 8601, igual que CLEAN)
+        timestamp = datetime.utcnow().isoformat()
+        usuario_guardado = (
+            f"{ctx.author.name} / {ctx.author.id}"
+        )
+        mensaje_id = str(msg.id)
+        canal_id = str(ctx.channel.id)
+
+        # Preparar registros de Google Sheets
+        datos_registro = [
+            {
+                "range": f"{SHEET_NAME3}!F{fila}:G{fila}",
+                "values": [["ASIGNADO", "ASIGNADO"]]
+            },
+            {
+                "range": f"{SHEET_NAME3}!M{fila}:N{fila}",
+                "values": [[usuario_guardado, usuario_guardado]]
+            },
+            {
+                "range": f"{SHEET_NAME3}!P{fila}:Q{fila}",
+                "values": [[mensaje_id, mensaje_id]]
+            },
+            {
+                "range": f"{SHEET_NAME3}!T{fila}:U{fila}",
+                "values": [[timestamp, timestamp]]
+            },
+            {
+                "range": f"{SHEET_NAME3}!W{fila}:X{fila}",
+                "values": [[canal_id, canal_id]]
+            }
+        ]
+
+        # Guardar QC automático si tiene el rol correspondiente
+        if tiene_doble_rol:
+            datos_registro.append({
+                "range": f"{SHEET_NAME3}!Y{fila}",
+                "values": [[f"@{ctx.author.display_name}"]]
+            })
+
+        # Registrar todo en Google Sheets
+        try:
+            sheet.values().batchUpdate(
+                spreadsheetId=SPREADSHEET_ID,
+                body={
+                    "valueInputOption": "RAW",
+                    "data": datos_registro
+                }
+            ).execute()
+
+        except Exception as e:
+            print(f"[TYCLEAN] Error registrando en Sheets: {e}")
+            await msg.edit(
+                content=(
+                    "❌ **ERROR DE REGISTRO**\n"
+                    "No se pudo guardar esta asignación en Google Sheets. "
+                    "Por favor, contacta a QC | ADMIN."
+                )
+            )
+            return
+        # 12. REGISTRAR EN MEMORIA
+        assignments[msg.id] = {
+            "fila": fila,
+            "proceso": "TYCLEAN",
+            "hoja": SHEET_NAME3,
+            "timestamp": time.time()
+        }
+        # 13. AÑADIR REACCIÓN
+        try:
+            await msg.add_reaction("🟠")
+        except Exception as e:
+            print(f"[TYCLEAN] No se pudo añadir la reacción: {e}")
+            await msg.edit(
+                content=(
+                    mensaje
+                    + "\n\n⚠️ No se pudo añadir la reacción automáticamente. "
+                    "Contacta a QC | ADMIN."
+                )
+            )
+            return
+        print(
+            f"[ASSIGN] TYCLEAN asignado: "
+            f"{proyecto} — Cap. {capitulo} "
+            f"(fila {fila}) a {ctx.author.id}"
+        )
 # Comando !check
 @bot.command()
 @canal_permitido("check")
@@ -8510,21 +8815,16 @@ async def editar(ctx, *coordenadas):
 @canal_permitido("asset")
 async def asset(ctx):
     global last_assign_time
-
     if not await check_assign_cooldown(ctx):
         return
     if await verificar_bloqueo_largo(ctx):
         return
     async with assign_lock:
         last_assign_time = time.time()
-
         print(f"[ASSET] solicitado por {ctx.author.id}")
-
-        # =========================
         # 🎯 DETECTAR OPCIONES POR ROL
-        # =========================
         opciones = []
-
+        # TRAD
         if tiene_rol(ctx, ["tr_kr_"]):
             opciones.append(("**TR-KR**", "TRAD", 1))
         if tiene_rol(ctx, ["tr_ing_"]):
@@ -8535,76 +8835,74 @@ async def asset(ctx):
             opciones.append(("**TR-ING-MANGA**", "TRAD", 4))
         if tiene_rol(ctx, ["tr_jap_"]):
             opciones.append(("**TR-JAP**", "TRAD", 5))
-
+        # CLEAN
         if tiene_rol(ctx, ["cl_"]):
             opciones.append(("**CL**", "CLEAN", 1))
         if tiene_rol(ctx, ["cl_manga_"]):
             opciones.append(("**CL-MANGA**", "CLEAN", 2))
-
+        # TYPE
         if tiene_rol(ctx, ["ed_"]):
             opciones.append(("**ED**", "TYPE", 1))
         if tiene_rol(ctx, ["ed_manga_"]):
             opciones.append(("**ED-MANGA**", "TYPE", 2))
-
+        # TYCLEAN
+        if tiene_rol(ctx, ["tc-manhwa"]):
+            opciones.append(("**TC-MANHWA**", "TYCLEAN", 1))
+        if tiene_rol(ctx, ["tc-manga"]):
+            opciones.append(("**TC-MANGA**", "TYCLEAN", 2))
         if not opciones:
-            return await ctx.send("🚫 No tienes roles válidos para asignaciones largas, amor.")
-
-        # =========================
+            return await ctx.send(
+                "🚫 No tienes roles válidos para asignaciones largas, amor."
+            )
         # 📩 MENÚ
-        # =========================
         texto = "🌸 **Tus roles disponibles para asignaciones largas:**\n"
         for i, op in enumerate(opciones, start=1):
             texto += f"{i} - {op[0]}\n"
-
         texto += "\nResponde con el número de la opción:"
         await ctx.send(texto)
-
         def check(m):
             return m.author == ctx.author and m.channel == ctx.channel
-
         try:
-            msg = await bot.wait_for("message", check=check, timeout=60)
+            msg = await bot.wait_for(
+                "message",
+                check=check,
+                timeout=60
+            )
             seleccion = int(msg.content.strip())
             if seleccion < 1 or seleccion > len(opciones):
                 raise ValueError
         except:
             return await ctx.send("❌ Opción inválida, cielito.")
-
         opcion = opciones[seleccion - 1]
         tipo_op, proceso, variante = opcion
-
         hoja = SHEET_NAME3
-
         # 📥 LEER SHEET
-        data = sheet.values().get(
-            spreadsheetId=SPREADSHEET_ID,
-            range=f"{hoja}!A:Y"
-        ).execute()
-
-        rows = data.get("values", [])
-
+        try:
+            data = sheet.values().get(
+                spreadsheetId=SPREADSHEET_ID,
+                range=f"{hoja}!A:Y"
+            ).execute()
+            rows = data.get("values", [])
+        except Exception as e:
+            print(f"[ASSET] Error leyendo Sheets: {e}")
+            return await ctx.send(
+                "❌ No fue posible consultar las asignaciones."
+            )
         for i in range(len(rows)):
-            rows[i] += [""] * (25 - len(rows[i]))
-
+            rows[i] += [""] * max(0, 25 - len(rows[i]))
         # 🔍 FILTRAR POR PROYECTO
         proyectos = {}
-
         for i in range(1, len(rows)):
             row = rows[i]
-
             proyecto = row[1]
             capitulo = row[2]
             raw = str(row[3]).strip()
-
             trad = str(row[4]).strip()
             clean = str(row[5]).strip()
             type_ = str(row[6]).strip()
-
             proyecto_nombre = str(proyecto).lower()
-
             cumple = False
-
-            # 🔁 REUTILIZAR LÓGICA
+            # TRAD
             if proceso == "TRAD":
                 idioma_map = {
                     1: 8,
@@ -8614,105 +8912,152 @@ async def asset(ctx):
                     5: 11
                 }
                 idioma_index = idioma_map.get(variante)
-                idioma_flag = str(row[idioma_index - 1]).strip()
-
+                idioma_flag = str(
+                    row[idioma_index - 1]
+                ).strip()
                 if variante == 4 and "manga" not in proyecto_nombre:
                     continue
-
                 if raw == "1" and trad == "" and idioma_flag == "1":
                     cumple = True
-
+            # CLEAN
             elif proceso == "CLEAN":
                 if variante == 1 and "manga" in proyecto_nombre:
                     continue
                 if variante == 2 and "manga" not in proyecto_nombre:
                     continue
-
                 if raw == "1" and clean == "":
                     cumple = True
-
+            # TYPE
             elif proceso == "TYPE":
                 def completo(v):
                     return str(v).startswith("COMPLETADO")
-
                 if variante == 1 and "manga" in proyecto_nombre:
                     continue
                 if variante == 2 and "manga" not in proyecto_nombre:
                     continue
-
-                if raw == "1" and completo(trad) and completo(clean) and not type_:
+                if (
+                    raw == "1"
+                    and completo(trad)
+                    and completo(clean)
+                    and not type_
+                ):
                     cumple = True
-
+            # TYCLEAN
+            elif proceso == "TYCLEAN":
+                if variante == 1 and "manga" in proyecto_nombre:
+                    continue
+                if variante == 2 and "manga" not in proyecto_nombre:
+                    continue
+                if (
+                    raw == "1"
+                    and trad.startswith("COMPLETADO")
+                    and clean == ""
+                    and type_ == ""
+                ):
+                    cumple = True
+            # AGRUPAR CAPÍTULOS
             if cumple:
                 if proyecto not in proyectos:
                     proyectos[proyecto] = []
                 proyectos[proyecto].append((i, row))
-
         # 🎯 BUSCAR PROYECTO CON 5+
         proyecto_valido = None
-
         for nombre, caps in proyectos.items():
             if len(caps) >= 5:
                 proyecto_valido = nombre
                 break
-
         if not proyecto_valido:
-            return await ctx.send("😔 No hay proyectos con al menos 5 capítulos disponibles, amor.")
-
+            return await ctx.send(
+                "😔 No hay proyectos con al menos "
+                "5 capítulos disponibles, amor."
+            )
         seleccion_caps = proyectos[proyecto_valido][:5]
-        
         # 🔗 CONVERTIR A MENCIÓN SI ES CANAL
         proyecto_mostrar = proyecto_valido
-
         if proyecto_valido.startswith("#"):
             nombre_canal = proyecto_valido[1:]
-            canal_discord = discord.utils.get(ctx.guild.channels, name=nombre_canal)
+            canal_discord = discord.utils.get(
+                ctx.guild.channels,
+                name=nombre_canal
+            )
             if canal_discord:
                 proyecto_mostrar = canal_discord.mention
-
         # 🧾 MENSAJE FINAL
-        mensaje = f"📦 <@{ctx.author.id}>, tu **asignación larga** es:\n"
-
+        mensaje = (
+            f"📦 <@{ctx.author.id}>, tu **asignación larga** "
+            f"({tipo_op}) es:\n"
+        )
         for idx, (_, row) in enumerate(seleccion_caps):
             letra = chr(65 + idx)
             cap = row[2]
-            mensaje += f" *{letra}.* **CH. {cap}** -- {proyecto_mostrar}\n"
-
-        mensaje += f" > ⏳ Tienes **4 días** para completar esta asignación."
-
+            mensaje += (
+                f" *{letra}.* **CH. {cap}** -- {proyecto_mostrar}\n"
+            )
+        mensaje += (
+            f" > ⏳ Tienes **4 días** para completar esta asignación."
+        )
         await ctx.send(mensaje)
-
         # 📝 ESCRIBIR EN SHEET
         batch_id = str(ctx.author.id)
         valor = f"ASIGNADO LARGO | {batch_id}"
-
+        usuario_guardado = (
+            f"{ctx.author.name} / {ctx.author.id}"
+        )
+        # Columnas por proceso
         col_map = {
             "TRAD": ("E", "L"),
             "CLEAN": ("F", "M"),
-            "TYPE": ("G", "N")
+            "TYPE": ("G", "N"),
         }
-
-        col_estado, col_user = col_map[proceso]
-
-        for fila_index, row in seleccion_caps:
-            fila_real = fila_index+1
-
-            # Estado
-            sheet.values().update(
-                spreadsheetId=SPREADSHEET_ID,
-                range=f"{hoja}!{col_estado}{fila_real}",
-                valueInputOption="RAW",
-                body={"values": [[valor]]}
-            ).execute()
-
-            # Usuario
-            usuario_guardado = f"{ctx.author.name} / {ctx.author.id}"
-            sheet.values().update(
-                spreadsheetId=SPREADSHEET_ID,
-                range=f"{hoja}!{col_user}{fila_real}",
-                valueInputOption="RAW",
-                body={"values": [[usuario_guardado]]}
-            ).execute()
+        if proceso == "TYCLEAN":
+            # TYCLEAN ocupa ambas columnas.
+            for fila_index, row in seleccion_caps:
+                fila_real = fila_index + 1
+                sheet.values().update(
+                    spreadsheetId=SPREADSHEET_ID,
+                    range=f"{hoja}!F{fila_real}:G{fila_real}",
+                    valueInputOption="RAW",
+                    body={
+                        "values": [[valor, valor]]
+                    }
+                ).execute()
+                sheet.values().update(
+                    spreadsheetId=SPREADSHEET_ID,
+                    range=f"{hoja}!M{fila_real}:N{fila_real}",
+                    valueInputOption="RAW",
+                    body={
+                        "values": [
+                            [usuario_guardado, usuario_guardado]
+                        ]
+                    }
+                ).execute()
+        else:
+            col_estado, col_user = col_map[proceso]
+            for fila_index, row in seleccion_caps:
+                fila_real = fila_index + 1
+                # Estado
+                sheet.values().update(
+                    spreadsheetId=SPREADSHEET_ID,
+                    range=f"{hoja}!{col_estado}{fila_real}",
+                    valueInputOption="RAW",
+                    body={
+                        "values": [[valor]]
+                    }
+                ).execute()
+                # Usuario
+                sheet.values().update(
+                    spreadsheetId=SPREADSHEET_ID,
+                    range=f"{hoja}!{col_user}{fila_real}",
+                    valueInputOption="RAW",
+                    body={
+                        "values": [[usuario_guardado]]
+                    }
+                ).execute()
+        print(
+            f"[ASSET] {proceso} ({tipo_op}) asignado a "
+            f"{ctx.author.id}: {proyecto_valido} "
+            f"({len(seleccion_caps)} capítulos)."
+        )
 
 # Comando !calendar    
 @bot.command(name="calendar")
@@ -8827,10 +9172,18 @@ async def assist(
             return await ctx.send(
                 f"❌ Error consultando tus asignaciones:\n"
                 f"```{str(e)[:1500]}```"
+        # OMITIR ASIGNACIONES TYPE
+        asignaciones = [
+            item for item in asignaciones
+            if item.get("rol") != "TYPE"
+        ]
+
+                
+                
             )
         if not asignaciones:
             return await ctx.send(
-                "🌸 No tienes asignaciones activas actualmente."
+                "🌸 No tienes asignaciones válidas para asistencia actualmente."
             )
         orden_roles = {
             "TRAD": 0,
@@ -8856,7 +9209,7 @@ async def assist(
             ["ROL", "PROYECTO", "CAP", "IDIOMA"],
             datos
         )
-        await ctx.send("📌 **ASIGNACIONES ACTIVAS**")
+        await ctx.send("📌 **ASIGNACIONES VÁLIDAS PARA ASISTENCIA**")
         await enviar_tabla(ctx, tabla)
         await ctx.send(
             f"## *Formato de solicitud:*\n"
