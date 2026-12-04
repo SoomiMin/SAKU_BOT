@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from googleapiclient.http import MediaIoBaseDownload, MediaFileUpload
 from contextlib import asynccontextmanager
+from io import BytesIO
 
 # 💖 Editado por Rami
 load_dotenv()
@@ -5351,7 +5352,364 @@ def limpiar_output_rush(operacion, capitulo, idioma=None):
         "ruta": str(objetivo)
     }
 
-
+# Funciones de Saku_Cover
+async def buscar_canal_proyecto_cover(thread):
+    """
+    Identifica el canal de proyecto a partir del mensaje
+    inicial que creó el hilo de Cover.
+    Devuelve:
+        {
+            "ok": bool,
+            "motivo": str | None,
+            "channel": discord.TextChannel | None
+        }
+    """
+    resultado = {
+        "ok": False,
+        "motivo": None,
+        "channel": None
+    }
+    # 1. VALIDAR QUE SEA UN HILO
+    if not isinstance(thread, discord.Thread):
+        resultado["motivo"] = (
+            "El comando debe ejecutarse dentro de un hilo."
+        )
+        return resultado
+    # 2. OBTENER MENSAJE INICIAL DEL HILO
+    try:
+        mensaje_inicial = thread.parent_message
+        if mensaje_inicial is None:
+            mensaje_inicial = await thread.parent.fetch_message(
+                thread.id
+            )
+    except Exception as e:
+        resultado["motivo"] = (
+            f"No pude recuperar el mensaje inicial del hilo: {e}"
+        )
+        return resultado
+    # 3. BUSCAR MENCIÓN DE CANAL
+    menciones = mensaje_inicial.channel_mentions
+    if len(menciones) != 1:
+        resultado["motivo"] = (
+            "El mensaje inicial del hilo debe contener "
+            "exactamente una mención de canal."
+        )
+        return resultado
+    canal_proyecto = menciones[0]
+    # 4. VALIDAR QUE EL CANAL EXISTA EN EL SERVIDOR
+    canal_servidor = thread.guild.get_channel(canal_proyecto.id)
+    if canal_servidor is None:
+        resultado["motivo"] = (
+            "No pude localizar el canal de proyecto "
+            "dentro de este servidor."
+        )
+        return resultado
+    # 5. RESULTADO CORRECTO
+    resultado["ok"] = True
+    resultado["channel"] = canal_servidor
+    return resultado
+async def obtener_carpeta_ready_cover(channel):
+    """
+    Busca el único Drive fijado en el canal de proyecto
+    y localiza o crea la carpeta Ready.
+    Devuelve:
+        {
+            "ok": bool,
+            "motivo": str | None,
+            "service": object | None,
+            "drive_id": str | None,
+            "ready_id": str | None,
+            "ready_nombre": str | None
+        }
+    """
+    resultado = {
+        "ok": False,
+        "motivo": None,
+        "service": None,
+        "drive_id": None,
+        "ready_id": None,
+        "ready_nombre": None
+    }
+    # 1. LEER MENSAJES FIJADOS
+    try:
+        pins = await channel.pins()
+    except Exception as e:
+        resultado["motivo"] = (
+            f"No pude leer los mensajes fijados: {e}"
+        )
+        return resultado
+    # 2. EXTRAER IDS ÚNICOS DE DRIVE
+    drive_ids = set()
+    for msg in pins:
+        texto = (
+            (msg.content or "")
+            + "\n"
+            + " ".join(att.url for att in msg.attachments)
+        )
+        for link in extract_drive_links(texto):
+            folder_id = extract_id(link)
+            if folder_id:
+                drive_ids.add(folder_id)
+    if not drive_ids:
+        resultado["motivo"] = (
+            "No encontré ningún enlace de Google Drive "
+            "en los mensajes fijados."
+        )
+        return resultado
+    if len(drive_ids) > 1:
+        resultado["motivo"] = (
+            f"Encontré {len(drive_ids)} carpetas de Drive "
+            "en los mensajes fijados. "
+            "Se requiere exactamente una."
+        )
+        return resultado
+    drive_id = next(iter(drive_ids))
+    # 3. AUTENTICACIÓN
+    try:
+        creds = authenticate_assist()
+        service = build(
+            "drive",
+            "v3",
+            credentials=creds
+        )
+    except Exception as e:
+        resultado["motivo"] = (
+            f"Error de autenticación de Drive: {e}"
+        )
+        return resultado
+    # 4. VALIDAR DRIVE PRINCIPAL
+    try:
+        drive_principal = service.files().get(
+            fileId=drive_id,
+            fields="id,name,mimeType,trashed"
+        ).execute()
+        if (
+            drive_principal.get("mimeType")
+            != "application/vnd.google-apps.folder"
+            or drive_principal.get("trashed")
+        ):
+            resultado["motivo"] = (
+                "El enlace fijado no corresponde "
+                "a una carpeta válida de Google Drive."
+            )
+            return resultado
+    except Exception as e:
+        resultado["motivo"] = (
+            f"No pude acceder al Drive principal: {e}"
+        )
+        return resultado
+    # 5. BUSCAR READY
+    try:
+        elementos = listar_elementos_drive(
+            service,
+            drive_id
+        )
+    except Exception as e:
+        resultado["motivo"] = (
+            f"No pude revisar el contenido del Drive: {e}"
+        )
+        return resultado
+    carpetas_ready = [
+        item
+        for item in elementos
+        if (
+            item["mimeType"]
+            == "application/vnd.google-apps.folder"
+            and normalizar_nombre_drive(item["name"]) == "ready"
+        )
+    ]
+    # 6. EVITAR AMBIGÜEDADES
+    if len(carpetas_ready) > 1:
+        resultado["motivo"] = (
+            f"Encontré {len(carpetas_ready)} carpetas Ready. "
+            "No puedo determinar cuál utilizar."
+        )
+        return resultado
+    # 7. UTILIZAR READY EXISTENTE
+    if len(carpetas_ready) == 1:
+        ready = carpetas_ready[0]
+        ready_id = ready["id"]
+        ready_nombre = ready["name"]
+    # 8. CREAR READY SI NO EXISTE
+    else:
+        try:
+            ready = service.files().create(
+                body={
+                    "name": "Ready",
+                    "mimeType": "application/vnd.google-apps.folder",
+                    "parents": [drive_id]
+                },
+                fields="id,name,mimeType,parents"
+            ).execute()
+            ready_id = ready["id"]
+            ready_nombre = ready["name"]
+            # Verificar que la carpeta creada sea correcta
+            if (
+                ready.get("mimeType")
+                != "application/vnd.google-apps.folder"
+                or drive_id not in ready.get("parents", [])
+            ):
+                resultado["motivo"] = (
+                    "Google Drive respondió a la creación, "
+                    "pero no pude verificar la carpeta Ready."
+                )
+                return resultado
+        except Exception as e:
+            resultado["motivo"] = (
+                f"No pude crear la carpeta Ready: {e}"
+            )
+            return resultado
+    # 9. RESULTADO CORRECTO
+    resultado["ok"] = True
+    resultado["service"] = service
+    resultado["drive_id"] = drive_id
+    resultado["ready_id"] = ready_id
+    resultado["ready_nombre"] = ready_nombre
+    print(
+        f"✅ COVER → Carpeta Ready localizada\n"
+        f"   Drive: {drive_principal['name']}\n"
+        f"   Carpeta: {ready_nombre}\n"
+        f"   ID: {ready_id}"
+    )
+    return resultado
+async def subir_cover_drive(service, ready_id, attachment, nombre):
+    """
+    Sube una imagen a la carpeta Ready de Google Drive.
+    Conserva la extensión original y verifica:
+        - ID del archivo.
+        - Nombre.
+        - Carpeta de destino.
+        - Tamaño del archivo.
+    No sobrescribe archivos existentes.
+    """
+    resultado = {
+        "ok": False,
+        "motivo": None,
+        "file_id": None,
+        "file_name": None,
+        "file_size": None
+    }
+    # 1. VALIDAR NOMBRE
+    if not nombre or not nombre.strip():
+        resultado["motivo"] = "El nombre del archivo está vacío."
+        return resultado
+    # 2. COMPROBAR QUE READY EXISTA
+    try:
+        carpeta = service.files().get(
+            fileId=ready_id,
+            fields="id,name,mimeType,trashed"
+        ).execute()
+        if (
+            carpeta.get("mimeType")
+            != "application/vnd.google-apps.folder"
+            or carpeta.get("trashed")
+        ):
+            resultado["motivo"] = (
+                "La carpeta Ready no es válida."
+            )
+            return resultado
+    except Exception as e:
+        resultado["motivo"] = (
+            f"No pude verificar la carpeta Ready: {e}"
+        )
+        return resultado
+    # 3. COMPROBAR SI EL NOMBRE YA EXISTE
+    try:
+        existentes = service.files().list(
+            q=(
+                f"'{ready_id}' in parents "
+                f"and trashed=false "
+                f"and name='{nombre.replace(chr(39), chr(92) + chr(39))}'"
+            ),
+            fields="files(id,name,mimeType)",
+            pageSize=100
+        ).execute()
+        if existentes.get("files"):
+            resultado["motivo"] = (
+                f"Ya existe un archivo llamado {nombre} "
+                "en la carpeta Ready."
+            )
+            return resultado
+    except Exception as e:
+        resultado["motivo"] = (
+            f"No pude comprobar si el archivo ya existe: {e}"
+        )
+        return resultado
+    # 4. DESCARGAR ADJUNTO DESDE DISCORD
+    try:
+        contenido = await attachment.read()
+    except Exception as e:
+        resultado["motivo"] = (
+            f"No pude leer el archivo adjunto: {e}"
+        )
+        return resultado
+    # 5. PREPARAR SUBIDA
+    try:
+        archivo_memoria = BytesIO(contenido)
+        media = MediaIoBaseUpload(
+            archivo_memoria,
+            mimetype=attachment.content_type or "application/octet-stream",
+            resumable=True
+        )
+        metadata = {
+            "name": nombre,
+            "parents": [ready_id]
+        }
+        # 6. SUBIR ARCHIVO
+        archivo = service.files().create(
+            body=metadata,
+            media_body=media,
+            fields="id,name,mimeType,size,parents"
+        ).execute()
+    except Exception as e:
+        resultado["motivo"] = (
+            f"Error durante la subida a Google Drive: {e}"
+        )
+        return resultado
+    # 7. VERIFICAR ARCHIVO SUBIDO
+    try:
+        verificacion = service.files().get(
+            fileId=archivo["id"],
+            fields="id,name,mimeType,size,parents,trashed"
+        ).execute()
+        if verificacion.get("trashed"):
+            resultado["motivo"] = (
+                "El archivo aparece en la papelera de Drive."
+            )
+            return resultado
+        if verificacion.get("name") != nombre:
+            resultado["motivo"] = (
+                "El nombre del archivo no coincide."
+            )
+            return resultado
+        if ready_id not in verificacion.get("parents", []):
+            resultado["motivo"] = (
+                "El archivo no quedó dentro de Ready."
+            )
+            return resultado
+        if int(verificacion.get("size", -1)) != len(contenido):
+            resultado["motivo"] = (
+                "El tamaño del archivo no coincide con "
+                "el adjunto original."
+            )
+            return resultado
+    except Exception as e:
+        resultado["motivo"] = (
+            f"No pude verificar el archivo subido: {e}"
+        )
+        return resultado
+    # 8. RESULTADO CORRECTO
+    resultado["ok"] = True
+    resultado["file_id"] = archivo["id"]
+    resultado["file_name"] = nombre
+    resultado["file_size"] = len(contenido)
+    print(
+        f"✅ COVER → Archivo subido correctamente\n"
+        f"   Nombre: {nombre}\n"
+        f"   Tamaño: {len(contenido)} bytes\n"
+        f"   Carpeta: Ready"
+    )
+    return resultado
 
 # Eventos de Discord
 @bot.event
@@ -10279,7 +10637,112 @@ async def borrar(ctx):
     finally:
         lock.release()
 
-
-
+# Comando !cover
+@bot.command()
+async def cover(ctx, nombre: str = None):
+    """
+    Sube una imagen adjunta a Google Drive,
+    dentro de la carpeta Ready del proyecto.
+    Uso:
+        !cover 33 + imagen adjunta
+    """
+    # 1. VALIDAR HILO
+    if not isinstance(ctx.channel, discord.Thread):
+        await ctx.reply(
+            "⛔ Este comando debe utilizarse dentro de un hilo de Cover."
+        )
+        return
+    # 2. VALIDAR CANAL PADRE
+    if ctx.channel.parent_id != PROJECT_COVERS_CHANNEL_ID:
+        await ctx.reply(
+            "⛔ Este comando solo está disponible "
+            "en los hilos del canal #cover."
+        )
+        return
+    # 3. VALIDAR ARGUMENTO
+    if not nombre or not re.fullmatch(r"[A-Za-z0-9_-]+", nombre):
+        await ctx.reply(
+            "⛔ Debes indicar un nombre válido.\n"
+            "Ejemplo: `!cover 33`"
+        )
+        return
+    # 4. VALIDAR ADJUNTOS
+    adjuntos = ctx.message.attachments
+    if len(adjuntos) != 1:
+        await ctx.reply(
+            "⛔ Debes adjuntar exactamente una imagen."
+        )
+        return
+    attachment = adjuntos[0]
+    # 5. VALIDAR EXTENSIÓN
+    extension = os.path.splitext(attachment.filename)[1]
+    if extension.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+        await ctx.reply(
+            "⛔ Formato no permitido.\n"
+            "Se aceptan PNG, JPG, JPEG y WEBP."
+        )
+        return
+    if (
+        attachment.content_type
+        and not attachment.content_type.startswith("image/")
+    ):
+        await ctx.reply(
+            "⛔ El archivo adjunto no parece ser una imagen."
+        )
+        return
+    nombre_final = f"{nombre}{extension}"
+    # 6. IDENTIFICAR CANAL DEL PROYECTO
+    resultado_canal = await buscar_canal_proyecto_cover(
+        ctx.channel
+    )
+    if not resultado_canal["ok"]:
+        await ctx.reply(
+            f"⛔ No pude identificar el proyecto.\n"
+            f"Motivo: {resultado_canal['motivo']}"
+        )
+        return
+    canal_proyecto = resultado_canal["channel"]
+    # 7. LOCALIZAR CARPETA READY
+    resultado_ready = await obtener_carpeta_ready_cover(
+        canal_proyecto
+    )
+    if not resultado_ready["ok"]:
+        await ctx.reply(
+            f"⛔ No pude localizar la carpeta Ready.\n"
+            f"Motivo: {resultado_ready['motivo']}"
+        )
+        return
+    # 8. SUBIR IMAGEN
+    resultado_subida = await subir_cover_drive(
+        resultado_ready["service"],
+        resultado_ready["ready_id"],
+        attachment,
+        nombre_final
+    )
+    if not resultado_subida["ok"]:
+        await ctx.reply(
+            f"⛔ No se pudo completar la subida.\n"
+            f"Motivo: {resultado_subida['motivo']}"
+        )
+        return
+    # 9. CONFIRMAR EN EL MENSAJE DEL COMANDO
+    try:
+        await ctx.message.add_reaction("✅")
+    except Exception as e:
+        print(
+            f"⚠️ COVER → Archivo subido, "
+            f"pero no pude colocar la reacción: {e}"
+        )
+        await ctx.reply(
+            "⚠️ La imagen se subió correctamente, "
+            "pero no pude colocar la reacción de confirmación."
+        )
+        return
+    print(
+        f"🌸 COVER → Proceso completado\n"
+        f"   Proyecto: {canal_proyecto.name}\n"
+        f"   Hilo: {ctx.channel.name}\n"
+        f"   Archivo: {nombre_final}"
+    )
 # Ejecutar bot
 bot.run(TOKEN)
