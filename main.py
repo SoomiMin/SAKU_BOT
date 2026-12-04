@@ -5356,7 +5356,8 @@ def limpiar_output_rush(operacion, capitulo, idioma=None):
 async def buscar_canal_proyecto_cover(thread):
     """
     Identifica el canal de proyecto a partir del mensaje
-    inicial que creó el hilo de Cover.
+    que creó el hilo de Cover.
+
     Devuelve:
         {
             "ok": bool,
@@ -5364,49 +5365,60 @@ async def buscar_canal_proyecto_cover(thread):
             "channel": discord.TextChannel | None
         }
     """
+
     resultado = {
         "ok": False,
         "motivo": None,
         "channel": None
     }
+
     # 1. VALIDAR QUE SEA UN HILO
     if not isinstance(thread, discord.Thread):
         resultado["motivo"] = (
             "El comando debe ejecutarse dentro de un hilo."
         )
         return resultado
-    # 2. OBTENER MENSAJE INICIAL DEL HILO
+
+    # 2. RECUPERAR MENSAJE INICIAL
     try:
-        mensaje_inicial = thread.parent_message
-        if mensaje_inicial is None:
-            mensaje_inicial = await thread.parent.fetch_message(
-                thread.id
-            )
+        mensaje_inicial = await thread.parent.fetch_message(
+            thread.id
+        )
+
     except Exception as e:
         resultado["motivo"] = (
             f"No pude recuperar el mensaje inicial del hilo: {e}"
         )
         return resultado
+
     # 3. BUSCAR MENCIÓN DE CANAL
     menciones = mensaje_inicial.channel_mentions
+
     if len(menciones) != 1:
         resultado["motivo"] = (
             "El mensaje inicial del hilo debe contener "
             "exactamente una mención de canal."
         )
         return resultado
+
     canal_proyecto = menciones[0]
+
     # 4. VALIDAR QUE EL CANAL EXISTA EN EL SERVIDOR
-    canal_servidor = thread.guild.get_channel(canal_proyecto.id)
+    canal_servidor = thread.guild.get_channel(
+        canal_proyecto.id
+    )
+
     if canal_servidor is None:
         resultado["motivo"] = (
             "No pude localizar el canal de proyecto "
             "dentro de este servidor."
         )
         return resultado
+
     # 5. RESULTADO CORRECTO
     resultado["ok"] = True
     resultado["channel"] = canal_servidor
+
     return resultado
 async def obtener_carpeta_ready_cover(channel):
     """
