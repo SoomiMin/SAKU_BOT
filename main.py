@@ -9178,10 +9178,6 @@ async def assist(
             item for item in asignaciones
             if item.get("rol") != "TYPE"
         ]
-
-                
-                
-            )
         if not asignaciones:
             return await ctx.send(
                 "🌸 No tienes asignaciones válidas para asistencia actualmente."
