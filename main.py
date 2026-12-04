@@ -9172,6 +9172,7 @@ async def assist(
             return await ctx.send(
                 f"❌ Error consultando tus asignaciones:\n"
                 f"```{str(e)[:1500]}```"
+            )
         # OMITIR ASIGNACIONES TYPE
         asignaciones = [
             item for item in asignaciones
