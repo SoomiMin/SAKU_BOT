@@ -8079,9 +8079,7 @@ async def tyclean(ctx):
                 f"9. Desarolla el capítulo asignado con el paquete de comandos más actual, no olvides colocar la estampa de revisado por QC.\n```**➳ Al terminar ⤵︎**\n"
                 f"```10. Usa NANIPOSTING para subir el capítulo.\n"
                 f"11. Convierte a WEBP con el programa QC_WEBP+BANNER_V3_9K.exe y sube la carpeta a 'Ready'.\n"
-                f"12. Crea el cover de 750×750 píxeles y publícalo en:\n"
-                f"   ⤷ Hilo correspondiente en #cover.\n"
-                f"   ⤷ Carpeta 'Ready' de drive.\n"
+                f"12. Crea el cover de 750×750 píxeles y publícalo en su hilo correspondiente en #cover usando !cover {capitulo}, revisa que se suba en la carpeta 'Ready' drive.\n"
                 f"13. Reacciona para marcar la asignación como completada.```"
         )
         else:
@@ -8102,9 +8100,7 @@ async def tyclean(ctx):
                 f"8. Una vez terminada la revisión/corrección de limpieza y colocación de marcas, procede con el TYPE.\n"
                 f"9. Desarolla el capítulo asignado con el paquete de comandos más actual.\n```**➳ Al terminar ⤵︎**\n"
                 f"```10. Usa NANIPOSTING para subir el capítulo. Si necesitas ayuda, notifícalo.\n"
-                f"11. Crea el cover de 750×750 píxeles y publícalo en:\n"
-                f"   ⤷ Hilo correspondiente en #cover.\n"
-                f"   ⤷ Carpeta 'Ready' de drive.\n"
+                f"11. Crea el cover de 750×750 píxeles y publícalo en su hilo correspondiente en #cover usando !cover {capitulo}, revisa que se suba en la carpeta 'Ready' drive.\n"
                 f"12. Reacciona para marcar la asignación como completada.```"
             )
 
