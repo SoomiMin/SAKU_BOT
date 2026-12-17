@@ -3003,7 +3003,8 @@ def listar_elementos_drive(service, folder_id):
     while True:
         respuesta = service.files().list(
             q=f"'{folder_id}' in parents and trashed=false",
-            fields="nextPageToken,files(id,name,mimeType,size)",
+#            fields="nextPageToken,files(id,name,mimeType,size)",
+            fields="nextPageToken,files(id,name,mimeType,size,owners(emailAddress))",
             pageSize=1000,
             pageToken=page_token
         ).execute()
