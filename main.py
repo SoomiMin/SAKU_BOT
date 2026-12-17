@@ -141,6 +141,14 @@ ROLES_INDIVIDUALES = {
     "tc-manga" : [1569049020742115409],
 }
 
+CORREOS_AUTORIZADOS_ASSIST = {
+    "vbriana355@gmail.com",
+    "soulferre1995@gmail.com",
+    "bibimoon.zxc@gmail.com",
+    "brian65225356@gmail.com",
+    "janis-leori@listener-break.iam.gserviceaccount.com",
+}
+
 # — Configuración de la hoja
 SPREADSHEET_ID = os.getenv("SPREADSHEET_ID")
 SHEET_NAME = os.getenv("SHEET_NAME")
@@ -3310,6 +3318,66 @@ async def encontrar_drive_raw(channel, capitulo, rol="TRAD"):
             "pero no contiene archivos."
         )
         return resultado
+    # 5.1. VALIDAR PROPIETARIOS DE TODAS LAS IMÁGENES RAW
+    try:
+        imagenes_raw = obtener_imagenes_raw_recursivas(
+            service,
+            carpeta_cap["id"]
+        )
+
+        resultado_propietarios = validar_propietarios_imagenes_assist(
+            imagenes_raw
+        )
+
+    except Exception as e:
+        resultado["motivo"] = (
+            "No pude verificar los propietarios de todas "
+            "las imágenes RAW. Por seguridad, se cancela "
+            "la operación."
+        )
+
+        print(
+            "🚨 ASSIST → ERROR VALIDANDO PROPIETARIOS RAW\n"
+            f"   Capítulo: {carpeta_cap['name']}\n"
+            f"   Error: {e}"
+        )
+
+        return resultado
+
+    if not resultado_propietarios["ok"]:
+
+        resultado["motivo"] = (
+            "La carpeta RAW contiene imágenes cuyo propietario "
+            "no está autorizado o no pudo verificarse. "
+            "La operación ha sido cancelada."
+        )
+
+        print(
+            "⛔ ASSIST → VALIDACIÓN DE PROPIETARIOS RECHAZADA\n"
+            f"   Capítulo: {carpeta_cap['name']}\n"
+            f"   Imágenes revisadas: "
+            f"{resultado_propietarios['total_imagenes']}\n"
+            f"   Imágenes rechazadas: "
+            f"{len(resultado_propietarios['rechazadas'])}"
+        )
+
+        for imagen in resultado_propietarios["rechazadas"]:
+            print(
+                f"   ⛔ Archivo: {imagen['nombre']}\n"
+                f"      ID: {imagen['id']}\n"
+                f"      Motivo: {imagen['motivo']}\n"
+                f"      Propietarios: "
+                f"{imagen.get('propietarios', ['No disponible'])}"
+            )
+
+        return resultado
+
+    print(
+        "✅ ASSIST → PROPIETARIOS RAW AUTORIZADOS\n"
+        f"   Capítulo: {carpeta_cap['name']}\n"
+        f"   Imágenes verificadas: "
+        f"{resultado_propietarios['total_imagenes']}"
+    )
     # 6. RESULTADO CORRECTO
     resultado["archivos"] = archivos
     resultado["total_archivos"] = len(archivos)
@@ -4436,9 +4504,134 @@ async def monitorear_estado_kaggle(
                 f"⚠️ ASSIST → **No se pudo actualizar** "
                 f"el estado {etiqueta_log} en Discord: {e}"
             )
-
         await asyncio.sleep(1)
-        
+
+
+# 💖 ASSIST — RECORRIDO RECURSIVO DE IMÁGENES RAW
+# ==========================================================
+
+def obtener_imagenes_raw_recursivas(service, folder_id, carpetas_visitadas=None):
+    """
+    Recorre la carpeta RAW y todas sus subcarpetas.
+    Identifica imágenes mediante MIME o extensión.
+    """
+
+    if carpetas_visitadas is None:
+        carpetas_visitadas = set()
+
+    if folder_id in carpetas_visitadas:
+        return []
+
+    carpetas_visitadas.add(folder_id)
+
+    imagenes = []
+
+    extensiones_imagen = (
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".webp",
+        ".gif",
+        ".bmp",
+        ".tif",
+        ".tiff"
+    )
+
+    elementos = listar_elementos_drive(service, folder_id)
+
+    for item in elementos:
+
+        mime_type = item.get("mimeType", "")
+        nombre = item.get("name", "").lower()
+
+        if mime_type == "application/vnd.google-apps.folder":
+
+            imagenes.extend(
+                obtener_imagenes_raw_recursivas(
+                    service,
+                    item["id"],
+                    carpetas_visitadas
+                )
+            )
+
+        elif (
+            mime_type.startswith("image/")
+            or nombre.endswith(extensiones_imagen)
+        ):
+
+            imagenes.append(item)
+
+    return imagenes
+
+
+def validar_propietarios_imagenes_assist(imagenes):
+    """
+    Comprueba que todas las imágenes RAW pertenezcan
+    exclusivamente a propietarios autorizados.
+
+    Si falta información del propietario o existe
+    un propietario no autorizado, rechaza la operación.
+    """
+
+    rechazadas = []
+
+    if not imagenes:
+        return {
+            "ok": False,
+            "motivo": "No se encontraron imágenes RAW.",
+            "total_imagenes": 0,
+            "rechazadas": []
+        }
+
+    for imagen in imagenes:
+
+        nombre = imagen.get("name", "Archivo sin nombre")
+        archivo_id = imagen.get("id")
+
+        propietarios = imagen.get("owners") or []
+
+        correos = {
+            propietario.get("emailAddress", "").strip().lower()
+            for propietario in propietarios
+            if propietario.get("emailAddress")
+        }
+
+        # No se pudo identificar al propietario.
+        if not correos:
+            rechazadas.append({
+                "nombre": nombre,
+                "id": archivo_id,
+                "motivo": "Propietario no disponible"
+            })
+            continue
+
+        # Todos los propietarios deben estar autorizados.
+        no_autorizados = correos - CORREOS_AUTORIZADOS_ASSIST
+
+        if no_autorizados:
+            rechazadas.append({
+                "nombre": nombre,
+                "id": archivo_id,
+                "motivo": "Propietario no autorizado",
+                "propietarios": sorted(no_autorizados)
+            })
+
+    if rechazadas:
+        return {
+            "ok": False,
+            "motivo": "Se encontraron imágenes no autorizadas.",
+            "total_imagenes": len(imagenes),
+            "rechazadas": rechazadas
+        }
+
+    return {
+        "ok": True,
+        "motivo": "Todos los propietarios están autorizados.",
+        "total_imagenes": len(imagenes),
+        "rechazadas": []
+    }
+
+
 # Funciones de Saku_Rush
 # 💖 Editado por Rami
 async def ejecutar_thread_rush_seguro(funcion, *args):
